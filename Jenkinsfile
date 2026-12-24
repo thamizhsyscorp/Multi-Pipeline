@@ -9,8 +9,6 @@ pipeline {
 
         stage('Checkout') {
             steps {
-                checkout scm
-
                 sh '''
                     echo "================================"
                     echo "Building branch: $BRANCH_NAME"
@@ -46,6 +44,8 @@ pipeline {
                 }
 
                 sh '''
+                    set -e
+
                     if [ ! -f ".env.example" ]; then
                         echo "Missing .env.example in workspace!"
                         exit 1
@@ -61,11 +61,20 @@ pipeline {
                         echo "PORT is not defined in .env!"
                         exit 1
                     fi
-
-                    echo "Source branch: $BRANCH_NAME"
-                    echo "Deployment environment: $DEPLOYMENT_ENV"
-                    echo "Port from .env: $PORT"
                 '''
+
+                script {
+                    def envLines = readFile('.env').readLines()
+                    def portLine = envLines.find { it ==~ /^\s*PORT\s*=.*/ }
+                    if (!portLine) {
+                        error "PORT is not defined in .env!"
+                    }
+                    env.PORT = portLine.split('=', 2)[1].trim().replaceAll(/^['"]|['"]$/, '')
+                }
+
+                echo "Source branch: ${env.BRANCH_NAME}"
+                echo "Deployment environment: ${env.DEPLOYMENT_ENV}"
+                echo "Port from .env: ${env.PORT}"
             }
         }
 
@@ -92,6 +101,7 @@ pipeline {
 
                         if kill -0 "$OLD_PID" 2>/dev/null; then
                             echo "Stopping previous application: $OLD_PID"
+                            pkill -P "$OLD_PID" 2>/dev/null || true
                             kill "$OLD_PID" || true
                             sleep 2
                         fi
@@ -105,6 +115,8 @@ pipeline {
         stage('Run React Application') {
             steps {
                 sh '''
+                    set -e
+
                     echo "Starting React application on port $PORT"
 
                     JENKINS_NODE_COOKIE=dontKillMe nohup npm run preview -- \
@@ -137,6 +149,7 @@ pipeline {
                 BUILD SUCCESSFUL
                 Source branch: ${env.BRANCH_NAME}
                 Deployment environment: ${env.DEPLOYMENT_ENV}
+                Port: ${env.PORT}
                 ====================================
             """
         }
