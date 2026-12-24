@@ -3,6 +3,7 @@ pipeline {
 
     options {
         timestamps()
+        disableConcurrentBuilds()
     }
 
     stages {
@@ -39,105 +40,81 @@ pipeline {
                             error "Unsupported branch '${branch}'. Allowed branches: production, staging, dev."
                     }
 
-                    env.PID_FILE = "/tmp/react-${env.DEPLOYMENT_ENV}.pid"
-                    env.LOG_FILE = "${env.WORKSPACE}/react-server-${env.DEPLOYMENT_ENV}.log"
-                }
-
-                sh '''
-                    set -e
-
-                    if [ ! -f ".env.example" ]; then
-                        echo "Missing .env.example in workspace!"
-                        exit 1
-                    fi
-
-                    cp .env.example .env
-
-                    set -a
-                    . ./.env
-                    set +a
-
-                    if [ -z "$PORT" ]; then
-                        echo "PORT is not defined in .env!"
-                        exit 1
-                    fi
-                '''
-
-                script {
-                    def envLines = readFile('.env').readLines()
-                    def portLine = envLines.find { it ==~ /^\s*PORT\s*=.*/ }
-                    if (!portLine) {
-                        error "PORT is not defined in .env!"
+                    env.APP_DIR = 'Multi-Branch/Multi-Pipeline'
+                    if (!fileExists("${env.APP_DIR}/package.json") ||
+                        !fileExists("${env.APP_DIR}/vite.config.js") ||
+                        !fileExists("${env.APP_DIR}/package-lock.json")) {
+                        error "React application files not found in '${env.APP_DIR}'."
                     }
-                    env.PORT = portLine.split('=', 2)[1].trim().replaceAll(/^['"]|['"]$/, '')
                 }
 
                 echo "Source branch: ${env.BRANCH_NAME}"
                 echo "Deployment environment: ${env.DEPLOYMENT_ENV}"
-                echo "Port from .env: ${env.PORT}"
             }
         }
 
         stage('Install Dependencies') {
             steps {
-                sh 'npm ci'
+                dir(env.APP_DIR) {
+                    sh 'npm ci'
+                }
             }
         }
 
         stage('Build React') {
             steps {
-                sh '''
-                    echo "Building React application..."
-                    npm run build
-                '''
+                dir(env.APP_DIR) {
+                    sh '''
+                        echo "Building React application..."
+                        npm run build
+                    '''
+                }
             }
         }
 
-        stage('Stop Previous Application') {
+        stage('Deploy Static Site') {
+            when {
+                branch 'production'
+            }
             steps {
-                sh '''
-                    if [ -f "$PID_FILE" ]; then
-                        OLD_PID=$(cat "$PID_FILE")
+                dir(env.APP_DIR) {
+                    sh '''
+                        set -e
 
-                        if kill -0 "$OLD_PID" 2>/dev/null; then
-                            echo "Stopping previous application: $OLD_PID"
-                            pkill -P "$OLD_PID" 2>/dev/null || true
-                            kill "$OLD_PID" || true
-                            sleep 2
+                        DEPLOY_DIR=/home/thamizh/multi-branch.in
+
+                        if [ ! -s dist/index.html ]; then
+                            echo "Build output missing: dist/index.html"
+                            exit 1
                         fi
 
-                        rm -f "$PID_FILE"
-                    fi
-                '''
-            }
-        }
+                        if [ -d "$DEPLOY_DIR" ]; then
+                            if [ ! -w "$DEPLOY_DIR" ]; then
+                                echo "Jenkins cannot write to $DEPLOY_DIR"
+                                exit 1
+                            fi
+                        elif [ ! -w "$(dirname "$DEPLOY_DIR")" ]; then
+                            echo "Jenkins cannot create $DEPLOY_DIR"
+                            exit 1
+                        else
+                            mkdir -p "$DEPLOY_DIR"
+                        fi
 
-        stage('Run React Application') {
-            steps {
-                sh '''
-                    set -e
+                        if [ ! -w "$DEPLOY_DIR" ]; then
+                            echo "Jenkins cannot write to $DEPLOY_DIR"
+                            exit 1
+                        fi
 
-                    echo "Starting React application on port $PORT"
+                        cp -a dist/. "$DEPLOY_DIR"/
 
-                    JENKINS_NODE_COOKIE=dontKillMe nohup npm run preview -- \
-                        --host 0.0.0.0 \
-                        --port "$PORT" \
-                        --strictPort \
-                        > "$LOG_FILE" 2>&1 &
+                        if [ ! -s "$DEPLOY_DIR/index.html" ]; then
+                            echo "Deployment failed: index.html missing from $DEPLOY_DIR"
+                            exit 1
+                        fi
 
-                    echo $! > "$PID_FILE"
-
-                    sleep 5
-
-                    if ! curl -fsS "http://127.0.0.1:$PORT" > /dev/null; then
-                        echo "Application failed to start!"
-                        cat "$LOG_FILE"
-                        exit 1
-                    fi
-
-                    echo "Application started successfully!"
-                    echo "URL: http://SERVER-IP:$PORT"
-                '''
+                        echo "Static site deployed to $DEPLOY_DIR"
+                    '''
+                }
             }
         }
     }
@@ -149,7 +126,7 @@ pipeline {
                 BUILD SUCCESSFUL
                 Source branch: ${env.BRANCH_NAME}
                 Deployment environment: ${env.DEPLOYMENT_ENV}
-                Port: ${env.PORT}
+                ${env.DEPLOYMENT_ENV == 'production' ? 'Deployed to /home/thamizh/multi-branch.in' : 'Build only; non-production branches are not deployed'}
                 ====================================
             """
         }
