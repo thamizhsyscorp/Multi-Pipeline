@@ -1,4 +1,3 @@
-
 pipeline {
     agent any
 
@@ -23,18 +22,50 @@ pipeline {
             }
         }
 
-        stage('Configure Production Deployment') {
+        stage('Configure Environment') {
             steps {
                 script {
-                    env.DEPLOYMENT_ENV = 'production'
-                    env.PORT = '3004'
-                    env.VITE_BRANCH = env.DEPLOYMENT_ENV
+                    def branch = env.BRANCH_NAME
+
+                    switch (branch) {
+                        case 'production':
+                            env.DEPLOYMENT_ENV = 'production'
+                            break
+                        case 'staging':
+                            env.DEPLOYMENT_ENV = 'staging'
+                            break
+                        case 'dev':
+                            env.DEPLOYMENT_ENV = 'dev'
+                            break
+                        default:
+                            error "Unsupported branch '${branch}'. Allowed branches: production, staging, dev."
+                    }
+
                     env.PID_FILE = "/tmp/react-${env.DEPLOYMENT_ENV}.pid"
+                    env.LOG_FILE = "${env.WORKSPACE}/react-server-${env.DEPLOYMENT_ENV}.log"
                 }
 
-                echo "Source branch: ${env.BRANCH_NAME}"
-                echo "Deployment environment: ${env.DEPLOYMENT_ENV}"
-                echo "Port: ${env.PORT}"
+                sh '''
+                    if [ ! -f ".env.example" ]; then
+                        echo "Missing .env.example in workspace!"
+                        exit 1
+                    fi
+
+                    cp .env.example .env
+
+                    set -a
+                    . ./.env
+                    set +a
+
+                    if [ -z "$PORT" ]; then
+                        echo "PORT is not defined in .env!"
+                        exit 1
+                    fi
+
+                    echo "Source branch: $BRANCH_NAME"
+                    echo "Deployment environment: $DEPLOYMENT_ENV"
+                    echo "Port from .env: $PORT"
+                '''
             }
         }
 
@@ -48,7 +79,6 @@ pipeline {
             steps {
                 sh '''
                     echo "Building React application..."
-
                     npm run build
                 '''
             }
@@ -81,7 +111,7 @@ pipeline {
                         --host 0.0.0.0 \
                         --port "$PORT" \
                         --strictPort \
-                        > "$WORKSPACE/react-server.log" 2>&1 &
+                        > "$LOG_FILE" 2>&1 &
 
                     echo $! > "$PID_FILE"
 
@@ -89,7 +119,7 @@ pipeline {
 
                     if ! curl -fsS "http://127.0.0.1:$PORT" > /dev/null; then
                         echo "Application failed to start!"
-                        cat "$WORKSPACE/react-server.log"
+                        cat "$LOG_FILE"
                         exit 1
                     fi
 
@@ -107,7 +137,6 @@ pipeline {
                 BUILD SUCCESSFUL
                 Source branch: ${env.BRANCH_NAME}
                 Deployment environment: ${env.DEPLOYMENT_ENV}
-                Port: ${env.PORT}
                 ====================================
             """
         }
