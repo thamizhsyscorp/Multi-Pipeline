@@ -6,11 +6,9 @@ export default defineConfig({
 
   server: {
     host: '0.0.0.0',
-    allowedHosts: ['production.local'],
   },
 
   preview: {
     host: '0.0.0.0',
-    allowedHosts: ['production.local'],
   },
 })
